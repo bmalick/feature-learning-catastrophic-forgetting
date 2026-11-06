@@ -54,5 +54,5 @@ fig.legend(handles, labels, loc='upper center', bbox_to_anchor=(0.5, 1.12), ncol
 fig.tight_layout()
 
 for ext in ['png', 'pdf']:
-    fig.savefig(f'{fname}.{ext}')
+    fig.savefig(f'{fname}.{ext}', bbox_inches='tight')
 plt.close()
