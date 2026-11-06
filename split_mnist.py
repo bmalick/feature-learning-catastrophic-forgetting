@@ -29,9 +29,7 @@ results = run(
     lr=lr, epochs_per_task=epochs_per_task,
     beta1=beta1, beta2=beta2, xi=xi
 )
-
-
-fig, axes = plt.subplots(1, num_tasks, figsize=(15, 3.5), sharey=True)
+fig, axes = plt.subplots(1, num_tasks, figsize=(7, 2), sharey=True)
 if num_tasks == 1:
     axes = [axes]
 
@@ -42,11 +40,11 @@ for j in range(num_tasks):
         axes[j].plot(t, eval_matrix[:, j], marker='s', label=f'cval={cval_}')
     axes[j].set_xticks(t)
     name = tuple(tasks_labels[j])
-    axes[j].set_title(f'Task {j+1} {name}')
-    axes[j].set_xlabel('Tasks')
+    axes[j].set_title(f'Task {j+1} {name}', fontsize=10)
+    axes[j].set_xlabel('Tasks', fontsize=10)
     axes[j].axhline(0.5, c='k', ls=':', alpha=0.6, label='Chance' if j == 0 else "")
     if j == 0:
-        axes[j].set_ylabel('Accuracy')
+        axes[j].set_ylabel('Accuracy', fontsize=10)
     axes[j].grid(True, alpha=0.3)
 
 handles, labels = axes[0].get_legend_handles_labels()
