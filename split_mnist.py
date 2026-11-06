@@ -10,26 +10,28 @@ num_tasks = len(tasks_labels)
 mnist_split_train_data = split_mnist(X_train, y_train, tasks_labels)
 mnist_split_eval_data = split_mnist(X_eval, y_eval, tasks_labels)
 
+nstats = 3
 epochs_per_task = 10
 batch_size = 64
 lr = 1e-3
 beta1=0.9
 beta2=0.999
 xi = 1e-3
-nstats = 1
+cvals = [0, 1]
+
+fname = f'split_mnist_nstats={nstats}_epochs={epochs_per_task}_bs={batch_size}_lr={lr:.4f}_beta_1={beta1:.3f}_beta_2={beta2:.3f}_xi={xi:.3f}_cvals={cvals}'
 
 results = run(
-    cvals=[0,1], tasks_labels=tasks_labels,
-    train_data=mnist_split_train_data, 
+    nstats=nstats, cvals=cvals, tasks_labels=tasks_labels,
+    train_data=mnist_split_train_data,
     eval_data=mnist_split_eval_data,
     batch_size=batch_size,
-    lr=lr, epochs_per_task=epochs_per_task, 
+    lr=lr, epochs_per_task=epochs_per_task,
     beta1=beta1, beta2=beta2, xi=xi
 )
 
 
 fig, axes = plt.subplots(1, num_tasks, figsize=(15, 3.5), sharey=True)
-
 if num_tasks == 1:
     axes = [axes]
 
@@ -49,6 +51,8 @@ for j in range(num_tasks):
 
 handles, labels = axes[0].get_legend_handles_labels()
 fig.legend(handles, labels, loc='upper center', bbox_to_anchor=(0.5, 1.12), ncol=len(results['mean']) + 1)
-
 fig.tight_layout()
-  
+
+for ext in ['png', 'pdf']:
+    fig.savefig(f'{fname}.{ext}')
+plt.close()
