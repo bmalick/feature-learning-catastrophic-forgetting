@@ -1,0 +1,16 @@
+# EWC average accuracy on permuted MNIST vs. number of tasks,
+# from Kirkpatrick et al. (2017), PNAS 114(13), Fig. 2B.
+# WARNING: these are APPROXIMATE PLACEHOLDER values estimated by eye,
+# not a careful digitization. Replace them with values digitized from the
+# original figure (e.g. with WebPlotDigitizer) before using this plot in a report.
+n_tasks,accuracy
+1,0.980
+2,0.978
+3,0.977
+4,0.976
+5,0.975
+6,0.974
+7,0.973
+8,0.972
+9,0.971
+10,0.970
