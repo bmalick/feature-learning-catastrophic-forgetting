@@ -1,6 +1,7 @@
 import jax
 import jax.numpy as jnp
 from sklearn.datasets import fetch_openml
+from tqdm import tqdm
 
 
 def load_mnist_data():
@@ -15,7 +16,7 @@ def to_categorical(y, n_classes):
     out = out.at[jnp.arange(N), y].set(1.)
     return out
 
-def split_mnist(X, y, labels):
+def split_mnist(X: jnp.array, y: jnp.array, labels):
     n_classes = len(jnp.unique(y))
     out = []
     for ls in labels:
@@ -34,6 +35,27 @@ def init_params(key, input_dim=784, hidden_dim=256, output_dim=10):
         'b3': jnp.zeros((output_dim,))
     }
     return params
+
+def permuted_mnist(num_tasks: int = 5):
+    (X_tr, y_tr), (X_ev, y_ev) = load_mnist_data()
+    n_classes = len(jnp.unique(y_tr))
+    permutations = []
+    main_key = jax.random.PRNGKey(42)
+    for i in range(num_tasks):
+        perm_key, main_key = jax.random.split(main_key)
+        idx = jnp.arange(X_tr.shape[1])
+        if i>0:
+            idx = jax.random.permutation(perm_key, idx)
+        permutations.append(idx)
+
+    out = []
+    for (X, y) in ((X_tr, y_tr), (X_ev, y_ev)):
+        data = []
+        for perm in permutations:
+            data.append((X[:, perm], to_categorical(y, n_classes)))
+        out.append(data)
+
+    return out
 
 def forward(params, x):
     if x.ndim == 1:
@@ -100,14 +122,15 @@ def compute_task_acc(params, x, y_one_hot, task_classes):
     true_labels = jnp.argmax(y_one_hot, axis=-1)
     return jnp.mean(preds == true_labels)
 
-def run(cvals, train_data, eval_data, tasks_labels, epochs_per_task=5, batch_size=64, lr=1e-3, beta1=0.9, beta2=0.999, xi=1e-3, nstats=1, reset_optimizer=True):
-    @jax.jit
-    def train_step(params, m, v, t, x_b, y_b, Omega_mu, theta_tilde, c_val, task_classes):
-        ce_loss_fn = lambda p: task_cross_entropy_loss(p, x_b, y_b, task_classes)
-        ce_loss, ce_grads = jax.value_and_grad(ce_loss_fn)(params)
-        loss, grads = jax.value_and_grad(lambda p: custom_loss_fn(p, x_b, y_b, Omega_mu, theta_tilde, c_val, task_classes))(params)
-        new_params, new_m, new_v = adam_step(params, grads, m, v, t, lr=lr, beta1=beta1, beta2=beta2)
-        return new_params, new_m, new_v, ce_grads, loss
+@jax.jit
+def train_step(params, m, v, t, x_b, y_b, Omega_mu, theta_tilde, c_val, task_classes, lr, beta1, beta2, xi):
+    ce_loss_fn = lambda p: task_cross_entropy_loss(p, x_b, y_b, task_classes)
+    ce_loss, ce_grads = jax.value_and_grad(ce_loss_fn)(params)
+    loss, grads = jax.value_and_grad(lambda p: custom_loss_fn(p, x_b, y_b, Omega_mu, theta_tilde, c_val, task_classes))(params)
+    new_params, new_m, new_v = adam_step(params, grads, m, v, t, lr=lr, beta1=beta1, beta2=beta2)
+    return new_params, new_m, new_v, ce_grads, loss
+
+def run_split_data(hidden_dim, cvals, train_data, eval_data, tasks_labels, epochs_per_task, batch_size, lr, beta1, beta2, xi, nstats, reset_optimizer):
     acc_mean = {}
     acc_std = {}
     n_tasks = len(tasks_labels)
@@ -120,7 +143,7 @@ def run(cvals, train_data, eval_data, tasks_labels, epochs_per_task=5, batch_siz
         runs = []
         for run_idx in range(nstats):
             run_key = run_keys[run_idx]
-            params = init_params(run_key)
+            params = init_params(run_key, hidden_dim=hidden_dim)
 
             adam_m, adam_v = init_adam_state(params)
             t = 1
@@ -129,7 +152,7 @@ def run(cvals, train_data, eval_data, tasks_labels, epochs_per_task=5, batch_siz
             delta_history = []
             evals = []
 
-            for mu in range(n_tasks):
+            for mu in tqdm(range(n_tasks), desc=f'c={cval}, {run_idx}/{nstats}'):
                 if mu>0:
                     adam_m, adam_v = init_adam_state(params)
                     t = 1
@@ -159,7 +182,7 @@ def run(cvals, train_data, eval_data, tasks_labels, epochs_per_task=5, batch_siz
                         y_batch = y_shuffled[start_idx:end_idx]
 
                         prev_params = {k: jnp.copy(p) for k, p in params.items()}
-                        params, adam_m, adam_v, ce_grads, loss = train_step(params, adam_m, adam_v, t, x_batch, y_batch, Omega_mu, theta_tilde, cval, tasks_labels[mu])
+                        params, adam_m, adam_v, ce_grads, loss = train_step(params, adam_m, adam_v, t, x_batch, y_batch, Omega_mu, theta_tilde, cval, tasks_labels[mu], lr, beta1, beta2, xi)
 
                         for k in params.keys():
                             delta_theta = params[k] - prev_params[k]
@@ -183,3 +206,73 @@ def run(cvals, train_data, eval_data, tasks_labels, epochs_per_task=5, batch_siz
         acc_mean[cval] = jnp.mean(runs, axis=0)
         acc_std[cval] = jnp.std(runs, axis=0)
     return dict(mean=acc_mean, std=acc_std)
+
+
+def run_permuted_data(hidden_dim, cvals, train_data, eval_data, epochs_per_task=5, batch_size=64, lr=1e-3, beta1=0.9, beta2=0.999, xi=1e-3, reset_optimizer=False):
+    n_tasks = len(train_data)
+    tasks_labels = jnp.arange(train_data[0][1].shape[1])
+    main_key = jax.random.PRNGKey(42)
+    evals = []
+
+    for cval in cvals:
+        params = init_params(main_key, hidden_dim=hidden_dim)
+        adam_m, adam_v = init_adam_state(params)
+        t = 1
+
+        omega_history = []
+        delta_history = []
+        evals = []
+
+        for mu in tqdm(range(n_tasks), desc=f'c={cval}'):
+            if mu>0:
+                adam_m, adam_v = init_adam_state(params)
+                t = 1
+            theta_tilde = {k: jnp.copy(v) for k, v in params.items()}
+            task_omega_sum = {k: jnp.zeros_like(v) for k, v in params.items()}
+            Omega_mu = {k: jnp.zeros_like(v) for k, v in params.items()}
+            for k in params.keys():
+                past_omega_sum = 0.0
+                for nu_idx in range(mu):
+                    past_omega_sum += omega_history[nu_idx][k] / (delta_history[nu_idx][k] ** 2 + xi)
+                Omega_mu[k] = past_omega_sum
+
+            x_train, y_train = train_data[mu]
+            num_samples = x_train.shape[0]
+            num_batches = max(1, num_samples // batch_size)
+
+            for epoch in range(epochs_per_task):
+                run_key, epoch_key = jax.random.split(main_key)
+                perm = jax.random.permutation(epoch_key, num_samples)
+                x_shuffled = x_train[perm]
+                y_shuffled = y_train[perm]
+
+                for b in range(num_batches):
+                    start_idx = b * batch_size
+                    end_idx = min(start_idx + batch_size, num_samples)
+                    x_batch = x_shuffled[start_idx:end_idx]
+                    y_batch = y_shuffled[start_idx:end_idx]
+
+                    prev_params = {k: jnp.copy(p) for k, p in params.items()}
+                    params, adam_m, adam_v, ce_grads, loss = train_step(params, adam_m, adam_v, t, x_batch, y_batch, Omega_mu, theta_tilde, cval, tasks_labels, lr, beta1, beta2, xi)
+
+                    for k in params.keys():
+                        delta_theta = params[k] - prev_params[k]
+                        task_omega_sum[k] += -ce_grads[k] * delta_theta
+                    t += 1
+
+            delta_mu = {k: params[k] - theta_tilde[k] for k in params.keys()}
+            omega_nu = {k: jnp.maximum(0.0, task_omega_sum[k]) for k in params.keys()}
+
+            omega_history.append(omega_nu)
+            delta_history.append(delta_mu)
+
+            task_accs = []
+            for j in range(n_tasks):
+                x_eval, y_eval = eval_data[j]
+                acc = compute_task_acc(params, x_eval, y_eval, tasks_labels[j])
+                task_accs.append(float(acc))
+            evals.append(task_accs)
+
+    return jnp.array(evals)
+
+
