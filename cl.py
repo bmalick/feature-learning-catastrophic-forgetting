@@ -208,11 +208,11 @@ def run_split_data(hidden_dim, cvals, train_data, eval_data, tasks_labels, epoch
     return dict(mean=acc_mean, std=acc_std)
 
 
-def run_permuted_data(hidden_dim, cvals, train_data, eval_data, epochs_per_task=5, batch_size=64, lr=1e-3, beta1=0.9, beta2=0.999, xi=1e-3, reset_optimizer=False):
+def run_permuted_data(hidden_dim, cvals, train_data, eval_data, epochs_per_task, batch_size, lr, beta1, beta2, xi, reset_optimizer=False):
     n_tasks = len(train_data)
     tasks_labels = jnp.arange(train_data[0][1].shape[1])
     main_key = jax.random.PRNGKey(42)
-    evals = []
+    all_evals = {}
 
     for cval in cvals:
         params = init_params(main_key, hidden_dim=hidden_dim)
@@ -269,10 +269,11 @@ def run_permuted_data(hidden_dim, cvals, train_data, eval_data, epochs_per_task=
             task_accs = []
             for j in range(n_tasks):
                 x_eval, y_eval = eval_data[j]
-                acc = compute_task_acc(params, x_eval, y_eval, tasks_labels[j])
+                acc = compute_acc(params, x_eval, y_eval)
                 task_accs.append(float(acc))
             evals.append(task_accs)
+        all_evals[cval] = jnp.array(evals)
 
-    return jnp.array(evals)
+    return all_evals
 
 
