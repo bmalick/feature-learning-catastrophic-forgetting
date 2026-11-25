@@ -1,0 +1,6 @@
+jax
+numpy>=2.0
+matplotlib
+scikit-learn
+pandas>=2.2.2,<3
+tqdm
