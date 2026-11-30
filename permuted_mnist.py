@@ -3,7 +3,7 @@ import jax.numpy as jnp
 import matplotlib.pyplot as plt
 from argparse import ArgumentParser
 
-from cl import load_mnist_data, permuted_mnist, run_permuted_data
+from cl import load_mnist_data, permuted_mnist, run_permuted_data, extract_features, fit_and_eval_linear_probe, compute_acc
 
 parser = ArgumentParser()
 parser.add_argument('--num-tasks', '-n', type=int, default=5)
@@ -34,7 +34,7 @@ fname = f'permuted_mnist_hidden_dim={hidden_dim}_epochs={epochs_per_task}_bs={ba
 (X_train, y_train), (X_eval, y_eval) = load_mnist_data()
 train_data, eval_data = permuted_mnist()
 
-results = run_permuted_data(hidden_dim=hidden_dim,
+results, checkpoints = run_permuted_data(hidden_dim=hidden_dim,
     cvals=cvals,
     train_data=train_data, eval_data=eval_data,
     batch_size=batch_size,
@@ -64,3 +64,23 @@ for ext in ['png', 'pdf']:
     fig.savefig(f'{fname}.{ext}', bbox_inches='tight')
 plt.close()
 
+
+k = 0
+x_probe_train_k, y_probe_train_k = train_data[k]
+x_eval_k, y_eval_k = eval_data[k]
+
+params_after_task_k = checkpoints[cval][k]
+params_final = checkpoints[cval][-1]
+
+# 1. Existing classifier (current model after all tasks)
+existing_acc = float(compute_acc(params_final, x_eval_k, y_eval_k))
+
+# 2. Fresh linear probe on current, frozen hidden features
+current_feat_probe_acc = fit_and_eval_linear_probe(
+    params_final, x_probe_train_k, y_probe_train_k, x_eval_k, y_eval_k, layer="h2"
+)
+
+# 3. Fresh linear probe on hidden features saved right after task `k` finished
+saved_feat_probe_acc = fit_and_eval_linear_probe(
+    params_after_task_k, x_probe_train_k, y_probe_train_k, x_eval_k, y_eval_k, layer="h2"
+)

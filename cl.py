@@ -214,8 +214,11 @@ def run_permuted_data(hidden_dim, cvals, train_data, eval_data, epochs_per_task,
     main_key = jax.random.PRNGKey(42)
     all_evals = {}
 
+    checkpoints = {cval: [] for cval in cvals}
+
     for cval in cvals:
         params = init_params(main_key, hidden_dim=hidden_dim)
+        run_key = main_key
         adam_m, adam_v = init_adam_state(params)
         t = 1
 
@@ -241,7 +244,7 @@ def run_permuted_data(hidden_dim, cvals, train_data, eval_data, epochs_per_task,
             num_batches = max(1, num_samples // batch_size)
 
             for epoch in range(epochs_per_task):
-                run_key, epoch_key = jax.random.split(main_key)
+                run_key, epoch_key = jax.random.split(run_key)
                 perm = jax.random.permutation(epoch_key, num_samples)
                 x_shuffled = x_train[perm]
                 y_shuffled = y_train[perm]
@@ -266,6 +269,11 @@ def run_permuted_data(hidden_dim, cvals, train_data, eval_data, epochs_per_task,
             omega_history.append(omega_nu)
             delta_history.append(delta_mu)
 
+            for k, v in params.items():
+                jnp.save(f'params_cval={cval}_task={mu}_{k}.npy', v)
+            
+            checkpoints[cval].append({k: jnp.copy(v) for k, v in params.items()})
+
             task_accs = []
             for j in range(n_tasks):
                 x_eval, y_eval = eval_data[j]
@@ -274,6 +282,71 @@ def run_permuted_data(hidden_dim, cvals, train_data, eval_data, epochs_per_task,
             evals.append(task_accs)
         all_evals[cval] = jnp.array(evals)
 
-    return all_evals
+    return all_evals, checkpoints
+
+def extract_features(params, x, layer="h2"):
+    if x.ndim == 1:
+        x = x.reshape(1, -1)
+    elif x.ndim > 2:
+        x = x.reshape(x.shape[0], -1)
+
+    h1 = jnp.maximum(0.0, jnp.dot(x, params["w1"]) + params["b1"])
+    if layer == "h1":
+        return h1
+
+    h2 = jnp.maximum(0.0, jnp.dot(h1, params["w2"]) + params["b2"])
+    if layer == "h2":
+        return h2
+
+    raise ValueError(f"Unknown layer '{layer}'. Use 'h1' or 'h2'.")
+
+
+def fit_and_eval_linear_probe(params_for_features, x_probe_train, y_probe_train, x_eval, y_eval, layer="h2", epochs=20, batch_size=256, lr=1e-2, seed=0):
+    feat_train = jax.lax.stop_gradient(extract_features(params_for_features, x_probe_train, layer=layer))
+    feat_eval = jax.lax.stop_gradient(extract_features(params_for_features, x_eval, layer=layer))
+
+    feat_dim = feat_train.shape[1]
+    n_classes = y_probe_train.shape[1]
+
+    key = jax.random.PRNGKey(seed)
+    probe_params = {
+        "w": jnp.zeros((feat_dim, n_classes)),
+        "b": jnp.zeros((n_classes,)),
+    }
+    m, v = init_adam_state(probe_params)
+
+    def probe_loss(p, feats, y_oh):
+        logits = jnp.dot(feats, p["w"]) + p["b"]
+        shifted = logits - jnp.max(logits, axis=-1, keepdims=True)
+        log_probs = shifted - jnp.log(jnp.sum(jnp.exp(shifted), axis=-1, keepdims=True))
+        return -jnp.sum(y_oh * log_probs) / feats.shape[0]
+
+    @jax.jit
+    def probe_step(p, m_state, v_state, step_idx, feats_b, y_b):
+        _, grads = jax.value_and_grad(probe_loss)(p, feats_b, y_b)
+        return adam_step(p, grads, m_state, v_state, step_idx, lr=lr)
+
+    n_samples = feat_train.shape[0]
+    n_batches = max(1, n_samples // batch_size)
+    step = 1
+
+    for _ in range(epochs):
+        key, perm_key = jax.random.split(key)
+        perm = jax.random.permutation(perm_key, n_samples)
+        f_shuf = feat_train[perm]
+        y_shuf = y_probe_train[perm]
+
+        for b in range(n_batches):
+            start = b * batch_size
+            end = min(start + batch_size, n_samples)
+            probe_params, m, v = probe_step(
+                probe_params, m, v, step, f_shuf[start:end], y_shuf[start:end]
+            )
+            step += 1
+
+    eval_logits = jnp.dot(feat_eval, probe_params["w"]) + probe_params["b"]
+    preds = jnp.argmax(eval_logits, axis=-1)
+    targets = jnp.argmax(y_eval, axis=-1)
+    return float(jnp.mean(preds == targets))
 
 
