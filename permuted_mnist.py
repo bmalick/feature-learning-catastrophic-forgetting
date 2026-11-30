@@ -15,7 +15,7 @@ parser.add_argument('--beta2', type=float, default=0.999)
 parser.add_argument('--xi', type=float, default=0.1)
 parser.add_argument('--cvals', '-', type=float, nargs='+', default=[0.1])
 parser.add_argument('--reset-optim', action='store_true', default=False)
-parser.add_argument('--hidden_dim', type=float, default=2000)
+parser.add_argument('--hidden_dim', type=float, default=256)
 
 args = parser.parse_args([])
 num_tasks = args.num_tasks
@@ -72,15 +72,12 @@ x_eval_k, y_eval_k = eval_data[k]
 params_after_task_k = checkpoints[cval][k]
 params_final = checkpoints[cval][-1]
 
-# 1. Existing classifier (current model after all tasks)
 existing_acc = float(compute_acc(params_final, x_eval_k, y_eval_k))
 
-# 2. Fresh linear probe on current, frozen hidden features
 current_feat_probe_acc = fit_and_eval_linear_probe(
     params_final, x_probe_train_k, y_probe_train_k, x_eval_k, y_eval_k, layer="h2"
 )
 
-# 3. Fresh linear probe on hidden features saved right after task `k` finished
 saved_feat_probe_acc = fit_and_eval_linear_probe(
     params_after_task_k, x_probe_train_k, y_probe_train_k, x_eval_k, y_eval_k, layer="h2"
 )

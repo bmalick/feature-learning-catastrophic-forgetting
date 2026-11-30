@@ -30,8 +30,6 @@ fname = f'joint_permuted_mnist_n={num_tasks}_hidden_dim={hidden_dim}_epochs={epo
 
 train_data, eval_data = permuted_mnist(num_tasks)
 
-# Joint training: concatenate every permuted task into a single "task".
-# With only one task there is nothing to consolidate, so c=0 (plain training).
 joint_train_data = [(jnp.concatenate([x for x, _ in train_data]),
                      jnp.concatenate([y for _, y in train_data]))]
 joint_eval_data = [(jnp.concatenate([x for x, _ in eval_data]),
@@ -46,8 +44,6 @@ results = run_permuted_data(hidden_dim=hidden_dim,
     reset_optimizer=reset_optimizer
 )
 
-# Every task has the same number of eval examples, so accuracy on the
-# concatenated eval set equals the mean accuracy over the tasks.
 joint_acc = float(results[0.0][0][0])
 print(f'Joint training accuracy over {num_tasks} tasks: {joint_acc:.4f}')
 
