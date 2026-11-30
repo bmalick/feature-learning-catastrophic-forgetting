@@ -208,11 +208,12 @@ def run_split_data(hidden_dim, cvals, train_data, eval_data, tasks_labels, epoch
     return dict(mean=acc_mean, std=acc_std)
 
 
-def run_permuted_data(hidden_dim, cvals, train_data, eval_data, epochs_per_task, batch_size, lr, beta1, beta2, xi, reset_optimizer=False):
+def run_permuted_data(hidden_dim, cvals, train_data, eval_data, epochs_per_task, batch_size, lr, beta1, beta2, xi, reset_optimizer=False, return_omegas=False):
     n_tasks = len(train_data)
     tasks_labels = jnp.arange(train_data[0][1].shape[1])
     main_key = jax.random.PRNGKey(42)
     all_evals = {}
+    all_omegas = {}
 
     checkpoints = {cval: [] for cval in cvals}
 
@@ -281,6 +282,7 @@ def run_permuted_data(hidden_dim, cvals, train_data, eval_data, epochs_per_task,
                 task_accs.append(float(acc))
             evals.append(task_accs)
         all_evals[cval] = jnp.array(evals)
+        all_omegas[cval] = omega_history
 
     return all_evals, checkpoints
 
