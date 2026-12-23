@@ -1,30 +1,39 @@
-# Feature learning and catastrophic forgetting
+# Feature Learning & Catastrophic Forgetting in Synaptic Intelligence
 
-**Objective**: Investigate whether forgetting reflects changes in learned features, changes in the classifier, or both.
+**Guidelines of the project:** [`guidelines.md`](guidelines.md).
 
-**Core implementation**: Implement a small MLP, ordinary sequential training, and Synaptic Intelligence from scratch in JAX. Include joint training on all tasks as a reference.
+## Setup
 
-**Data**: Use five Permuted-MNIST tasks, each with a fixed pixel permutation and the same ten digit labels.
+This repository uses [`uv`](https://docs.astral.sh/uv/) for environment management and script execution:
 
-**Required reproduction**: After training each task, evaluate every task encountered so far. Reproduce a reduced version of the paper's continual-learning comparison, measuring final average accuracy, forgetting on earlier tasks, and performance on the newest task.
+```bash
+uv venv
+uv pip install -r requirements.txt
+```
 
-**Investigation beyond the paper**: Save the network after every task. For an earlier task, compare:
-- The existing classifier's accuracy.
-- A newly fitted linear classifier using the current, frozen hidden features.
-- A linear classifier using the hidden features saved immediately after that earlier task was learned.
 
-Use the same probe-training and held-out evaluation examples throughout. These diagnostic probes must not update the continual learner.
+## Reproducing Experiments
 
-This comparison investigates whether useful features remain available but are poorly used by the current output layer, or whether they have become less useful to a linear classifier. A decrease in probe accuracy does not prove that all information has disappeared.
+Run each entrypoint from the repository root with `uv run`:
 
-**Controlled extension**: In a two-task experiment, vary task similarity by permuting a small, medium, or large fraction of pixels. Investigate whether Synaptic Intelligence preserves useful features more effectively for similar tasks and whether stronger preservation hinders learning the second task.
+```bash
+# Split MNIST
+uv run split_mnist.py
 
-**Required output**: The implementation, task-by-task accuracy matrix, forgetting curves, layerwise probe results, and an evidence-based explanation of what the network retains.
+# Permuted MNIST (omega correlations, probes)
+uv run permuted_mnist.py
 
-**Scope**: A two-hidden-layer MLP, five tasks, three seeds, and one extension are sufficient. A small replay-buffer comparison is optional.
+# Joint Permuted MNIST
+uv run joint_permuted_mnist.py
 
-**Compute**: CPU feasible with a fixed MNIST subset; GPU helpful for repeated runs.
+# Pixel-permutation similarity
+uv run task_similarity.py
+```
 
-**Reference**: Zenke, Poole, and Ganguli, [Continual Learning Through Synaptic Intelligence](https://proceedings.mlr.press/v70/zenke17a.html), ICML 2017.
+## Reproducing Figures
 
-Reference implementation: [Authors' repository](https://github.com/ganguli-lab/pathint).
+Generate the PNG and PDF figures:
+
+```bash
+uv run plots.py
+```
