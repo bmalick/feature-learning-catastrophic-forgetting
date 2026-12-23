@@ -1,9 +1,12 @@
 import jax
+import json
+import numpy as np
 import jax.numpy as jnp
-from sklearn.datasets import fetch_openml
 from tqdm import tqdm
+from pathlib import Path
+from sklearn.datasets import fetch_openml
 
-
+# data
 def load_mnist_data():
     mnist = fetch_openml('mnist_784', version=1, parser='auto')
     X = mnist.data.to_numpy().reshape(-1, 28*28) / 255.
@@ -23,18 +26,6 @@ def split_mnist(X: jnp.array, y: jnp.array, labels):
         idx = jnp.where(jnp.isin(y, jnp.array(ls)))[0]
         out.append((X[idx], to_categorical(y[idx], n_classes)))
     return out
-
-def init_params(key, input_dim=784, hidden_dim=256, output_dim=10):
-    k1, k2, k3 = jax.random.split(key, 3)
-    params = {
-        'w1': jax.random.normal(k1, (input_dim, hidden_dim)) * jnp.sqrt(2.0 / input_dim),
-        'b1': jnp.zeros((hidden_dim,)),
-        'w2': jax.random.normal(k2, (hidden_dim, hidden_dim)) * jnp.sqrt(2.0 / hidden_dim),
-        'b2': jnp.zeros((hidden_dim,)),
-        'w3': jnp.zeros((hidden_dim, output_dim)),
-        'b3': jnp.zeros((output_dim,))
-    }
-    return params
 
 def permuted_mnist(num_tasks: int = 5):
     (X_tr, y_tr), (X_ev, y_ev) = load_mnist_data()
@@ -57,6 +48,68 @@ def permuted_mnist(num_tasks: int = 5):
 
     return out
 
+
+# save runs
+def save_run_manifest(run_dir, payload):
+    run_path = Path(run_dir)
+    run_path.mkdir(parents=True, exist_ok=True)
+    with (run_path / "manifest.json").open("w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
+
+def load_run_manifest(run_dir):
+    with (Path(run_dir) / "manifest.json").open("r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def save_history_csv(path, arr, folder=None, std=None):
+    out_dir = Path(folder) if folder else Path(".")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    file_path = out_dir / Path(path)
+
+    arr = np.asarray(arr)
+    if std is not None:
+        std = np.asarray(std)
+        data = np.column_stack([arr.ravel(), std.ravel()])
+        header = f"shape={arr.shape},mean,std"
+    else:
+        data = arr.reshape(-1, 1) if arr.ndim == 1 else arr
+        header = f"shape={arr.shape}"
+
+    np.savetxt(file_path, data, delimiter=",", header=header, comments="")
+    return file_path
+
+
+def load_history_csv(path, folder=None, has_std=False):
+    in_dir = Path(folder) if folder else Path(".")
+    file_path = in_dir / Path(path)
+
+    with file_path.open("r", encoding="utf-8") as f:
+        header = f.readline().strip()
+
+    shape_part = header.split("shape=", 1)[1]
+    shape_str = shape_part.split(",mean", 1)[0] if ",mean" in shape_part else shape_part
+    shape = tuple(int(x) for x in shape_str.strip("()").split(",") if x.strip())
+
+    data = np.loadtxt(file_path, delimiter=",", skiprows=1)
+    if has_std:
+        data = np.atleast_2d(data)
+        return data[:, 0].reshape(shape), data[:, 1].reshape(shape)
+    return np.asarray(data).reshape(shape)
+
+
+# model
+def init_params(key, input_dim=784, hidden_dim=256, output_dim=10):
+    k1, k2, k3 = jax.random.split(key, 3)
+    params = {
+        'w1': jax.random.normal(k1, (input_dim, hidden_dim)) * jnp.sqrt(2.0 / input_dim),
+        'b1': jnp.zeros((hidden_dim,)),
+        'w2': jax.random.normal(k2, (hidden_dim, hidden_dim)) * jnp.sqrt(2.0 / hidden_dim),
+        'b2': jnp.zeros((hidden_dim,)),
+        'w3': jnp.zeros((hidden_dim, output_dim)),
+        'b3': jnp.zeros((output_dim,))
+    }
+    return params
+
 def forward(params, x):
     if x.ndim == 1:
         x = x.reshape(1, -1)
@@ -67,6 +120,9 @@ def forward(params, x):
     logits = jnp.dot(h2, params['w3']) + params['b3']
     return logits
 
+
+
+# training
 def cross_entropy_loss(params, x, y_one_hot):
     logits = forward(params, x)
     max_logits = jnp.max(logits, axis=-1, keepdims=True)
@@ -130,20 +186,21 @@ def train_step(params, m, v, t, x_b, y_b, Omega_mu, theta_tilde, c_val, task_cla
     new_params, new_m, new_v = adam_step(params, grads, m, v, t, lr=lr, beta1=beta1, beta2=beta2)
     return new_params, new_m, new_v, ce_grads, loss
 
-def run_split_data(hidden_dim, cvals, train_data, eval_data, tasks_labels, epochs_per_task, batch_size, lr, beta1, beta2, xi, nstats, reset_optimizer):
+
+# runs
+def run_split_data(hidden_dim, cvals, train_data, eval_data, tasks_labels, epochs_per_task, batch_size,
+        lr, beta1, beta2, xi, nstats, reset_optimizer, seeds=(42, 43, 44), save_dir="runs/split"):
     acc_mean = {}
     acc_std = {}
     n_tasks = len(tasks_labels)
-    main_key = jax.random.PRNGKey(42)
-    run_keys = []
-    for _ in range(nstats):
-        run_key, main_key = jax.random.split(main_key)
-        run_keys.append(run_key)
+    run_seeds = list(seeds)
+    out_dir = Path(save_dir)
     for cval in cvals:
         runs = []
-        for run_idx in range(nstats):
-            run_key = run_keys[run_idx]
-            params = init_params(run_key, hidden_dim=hidden_dim)
+        for run_idx, seed in enumerate(run_seeds):
+            seed_key = jax.random.PRNGKey(seed)
+            params = init_params(seed_key, hidden_dim=hidden_dim)
+            run_key = seed_key
 
             adam_m, adam_v = init_adam_state(params)
             t = 1
@@ -152,8 +209,8 @@ def run_split_data(hidden_dim, cvals, train_data, eval_data, tasks_labels, epoch
             delta_history = []
             evals = []
 
-            for mu in tqdm(range(n_tasks), desc=f'c={cval}, {run_idx}/{nstats}'):
-                if mu>0:
+            for mu in tqdm(range(n_tasks), desc=f'c={cval}, seed={seed} ({run_idx}/{len(run_seeds)})'):
+                if mu>0 and reset_optimizer:
                     adam_m, adam_v = init_adam_state(params)
                     t = 1
                 theta_tilde = {k: jnp.copy(v) for k, v in params.items()}
@@ -205,85 +262,168 @@ def run_split_data(hidden_dim, cvals, train_data, eval_data, tasks_labels, epoch
         runs = jnp.array(runs)
         acc_mean[cval] = jnp.mean(runs, axis=0)
         acc_std[cval] = jnp.std(runs, axis=0)
-    return dict(mean=acc_mean, std=acc_std)
+        fname = (
+            f"split_mnist_cval={cval}_hidden_dim={hidden_dim}_seeds={run_seeds}"
+            f"_epochs={epochs_per_task}_bs={batch_size}_lr={lr:.4f}"
+            f"_beta_1={beta1:.3f}_beta_2={beta2:.3f}_xi={xi:.3f}"
+        )
+        run_dir = out_dir / fname 
+        save_history_csv(f"{fname}.csv", acc_mean[cval], folder=str(run_dir), std=acc_std[cval])
+        save_run_manifest(run_dir, {
+            "mode": "split",
+            "fname": fname,
+            "cval": float(cval),
+            "seeds": list(run_seeds),
+            "csv_file": f"{fname}.csv",
+        })
+    history = dict(mean=acc_mean, std=acc_std)
+    return history
 
 
-def run_permuted_data(hidden_dim, cvals, train_data, eval_data, epochs_per_task, batch_size, lr, beta1, beta2, xi, reset_optimizer=False, return_omegas=False):
+def run_permuted_data(hidden_dim, cvals, train_data, eval_data, epochs_per_task, batch_size, lr, beta1, beta2, xi, reset_optimizer=False, return_omegas=False,
+    seeds=(42, 43, 44),
+    save_dir="runs/permuted",
+    ):
     n_tasks = len(train_data)
     tasks_labels = jnp.arange(train_data[0][1].shape[1])
-    main_key = jax.random.PRNGKey(42)
+    out_dir = Path(save_dir)
+
     all_evals = {}
+    all_evals_std = {}
     all_omegas = {}
 
     checkpoints = {cval: [] for cval in cvals}
 
     for cval in cvals:
-        params = init_params(main_key, hidden_dim=hidden_dim)
-        run_key = main_key
-        adam_m, adam_v = init_adam_state(params)
-        t = 1
+        fname = (
+            f'permuted_mnist_hidden_dim={hidden_dim}_epochs={epochs_per_task}'
+            f'_bs={batch_size}_lr={lr:.5f}_beta_1={beta1:.3f}_beta_2={beta2:.3f}'
+            f'_xi={xi:.3f}_cval={cval}'
+        )
+        run_dir = out_dir / fname
+        omega_dir = run_dir / 'omegas'
+        ckpt_dir = run_dir / 'checkpoints'
+        ckpt_dir.mkdir(parents=True, exist_ok=True)
 
-        omega_history = []
-        delta_history = []
-        evals = []
+        seed_evals = []
+        seed_omegas = []
+        seed_checkpoints = []
 
-        for mu in tqdm(range(n_tasks), desc=f'c={cval}'):
-            if mu>0:
-                adam_m, adam_v = init_adam_state(params)
-                t = 1
-            theta_tilde = {k: jnp.copy(v) for k, v in params.items()}
-            task_omega_sum = {k: jnp.zeros_like(v) for k, v in params.items()}
-            Omega_mu = {k: jnp.zeros_like(v) for k, v in params.items()}
-            for k in params.keys():
-                past_omega_sum = 0.0
-                for nu_idx in range(mu):
-                    past_omega_sum += omega_history[nu_idx][k] / (delta_history[nu_idx][k] ** 2 + xi)
-                Omega_mu[k] = past_omega_sum
+        for seed in seeds:
+            seed_key = jax.random.PRNGKey(seed)
+            params = init_params(seed_key, hidden_dim=hidden_dim)
+            run_key = seed_key
+            adam_m, adam_v = init_adam_state(params)
+            t = 1
 
-            x_train, y_train = train_data[mu]
-            num_samples = x_train.shape[0]
-            num_batches = max(1, num_samples // batch_size)
+            omega_history = []
+            delta_history = []
+            evals = []
+            run_ckpts = []
 
-            for epoch in range(epochs_per_task):
-                run_key, epoch_key = jax.random.split(run_key)
-                perm = jax.random.permutation(epoch_key, num_samples)
-                x_shuffled = x_train[perm]
-                y_shuffled = y_train[perm]
+            for mu in tqdm(range(n_tasks), desc=f"c={cval}, seed={seed}"):
+                if mu>0 and reset_optimizer:
+                    adam_m, adam_v = init_adam_state(params)
+                    t = 1
+                theta_tilde = {k: jnp.copy(v) for k, v in params.items()}
+                task_omega_sum = {k: jnp.zeros_like(v) for k, v in params.items()}
+                Omega_mu = {k: jnp.zeros_like(v) for k, v in params.items()}
+                for k in params.keys():
+                    past_omega_sum = 0.0
+                    for nu_idx in range(mu):
+                        past_omega_sum += omega_history[nu_idx][k] / (delta_history[nu_idx][k] ** 2 + xi)
+                    Omega_mu[k] = past_omega_sum
 
-                for b in range(num_batches):
-                    start_idx = b * batch_size
-                    end_idx = min(start_idx + batch_size, num_samples)
-                    x_batch = x_shuffled[start_idx:end_idx]
-                    y_batch = y_shuffled[start_idx:end_idx]
+                x_train, y_train = train_data[mu]
+                num_samples = x_train.shape[0]
+                num_batches = max(1, num_samples // batch_size)
 
-                    prev_params = {k: jnp.copy(p) for k, p in params.items()}
-                    params, adam_m, adam_v, ce_grads, loss = train_step(params, adam_m, adam_v, t, x_batch, y_batch, Omega_mu, theta_tilde, cval, tasks_labels, lr, beta1, beta2, xi)
+                for _ in range(epochs_per_task):
+                    run_key, epoch_key = jax.random.split(run_key)
+                    perm = jax.random.permutation(epoch_key, num_samples)
+                    x_shuffled = x_train[perm]
+                    y_shuffled = y_train[perm]
 
-                    for k in params.keys():
-                        delta_theta = params[k] - prev_params[k]
-                        task_omega_sum[k] += -ce_grads[k] * delta_theta
-                    t += 1
+                    for b in range(num_batches):
+                        start_idx = b * batch_size
+                        end_idx = min(start_idx + batch_size, num_samples)
+                        x_batch = x_shuffled[start_idx:end_idx]
+                        y_batch = y_shuffled[start_idx:end_idx]
 
-            delta_mu = {k: params[k] - theta_tilde[k] for k in params.keys()}
-            omega_nu = {k: jnp.maximum(0.0, task_omega_sum[k]) for k in params.keys()}
+                        prev_params = {k: jnp.copy(p) for k, p in params.items()}
+                        params, adam_m, adam_v, ce_grads, loss = train_step(
+                            params, adam_m, adam_v, t, x_batch, y_batch, Omega_mu, theta_tilde, cval, tasks_labels, lr, beta1, beta2, xi)
 
-            omega_history.append(omega_nu)
-            delta_history.append(delta_mu)
+                        for k in params.keys():
+                            delta_theta = params[k] - prev_params[k]
+                            task_omega_sum[k] += -ce_grads[k] * delta_theta
+                        t += 1
 
-            for k, v in params.items():
-                jnp.save(f'params_cval={cval}_task={mu}_{k}.npy', v)
-            
-            checkpoints[cval].append({k: jnp.copy(v) for k, v in params.items()})
+                delta_mu = {k: params[k] - theta_tilde[k] for k in params.keys()}
+                omega_nu = {k: jnp.maximum(0.0, task_omega_sum[k]) for k in params.keys()}
 
-            task_accs = []
-            for j in range(n_tasks):
-                x_eval, y_eval = eval_data[j]
-                acc = compute_acc(params, x_eval, y_eval)
-                task_accs.append(float(acc))
-            evals.append(task_accs)
-        all_evals[cval] = jnp.array(evals)
-        all_omegas[cval] = omega_history
+                omega_history.append(omega_nu)
+                delta_history.append(delta_mu)
 
+                ckpt_copy = {k: jnp.copy(v) for k, v in params.items()}
+                run_ckpts.append(ckpt_copy)
+                np.savez(
+                    ckpt_dir / f"cval={cval}_seed={seed}_task={mu}.npz",
+                    **{k: np.asarray(v) for k, v in ckpt_copy.items()},
+                )
+
+                task_accs = []
+                for j in range(n_tasks):
+                    x_eval, y_eval = eval_data[j]
+                    acc = compute_acc(params, x_eval, y_eval)
+                    task_accs.append(float(acc))
+                evals.append(task_accs)
+            seed_evals.append(evals)
+            seed_omegas.append(omega_history)
+            seed_checkpoints.append(run_ckpts)
+
+        seed_evals = np.asarray(seed_evals)
+        mean_eval = seed_evals.mean(axis=0)
+        std_eval = seed_evals.std(axis=0)
+
+        all_evals[cval] = jnp.array(mean_eval)
+        all_evals_std[cval] = jnp.array(std_eval)
+        all_omegas[cval] = seed_omegas[0]
+        checkpoints[cval] = seed_checkpoints[-1]
+
+        save_history_csv(
+            f"{fname}.csv",
+            mean_eval,
+            folder=str(run_dir),
+            std=std_eval,
+        )
+        omega_manifest = {}
+        if n_tasks > 1:
+            for layer in ("w1", "w2"):
+                W = np.stack([np.asarray(seed_omegas[0][mu][layer]).ravel() for mu in range(n_tasks)])
+                corr = np.corrcoef(W)
+                save_history_csv(
+                    f"corr_{layer}_seed={seeds[0]}.csv",
+                    corr,
+                    folder=str(omega_dir),
+                )
+                omega_manifest[layer] = f"omegas/corr_{layer}_seed={seeds[0]}.csv"
+
+        save_run_manifest(run_dir, {
+            "mode": "permuted",
+            "fname": fname,
+            "cval": float(cval),
+            "seeds": list(seeds),
+            "csv_file": f"{fname}.csv",
+            "omegas": omega_manifest,
+            "checkpoints": [
+                f"checkpoints/cval={cval}_seed={s}_task={mu}.npz"
+                for s in seeds for mu in range(n_tasks)
+            ],
+        })
+
+    if return_omegas:
+        return all_evals, all_omegas
     return all_evals, checkpoints
 
 def extract_features(params, x, layer="h2"):
@@ -300,7 +440,7 @@ def extract_features(params, x, layer="h2"):
     if layer == "h2":
         return h2
 
-    raise ValueError(f"Unknown layer '{layer}'. Use 'h1' or 'h2'.")
+    raise ValueError(f"Unknown layer '{layer}'. Use 'h1' or 'h2'")
 
 
 def fit_and_eval_linear_probe(params_for_features, x_probe_train, y_probe_train, x_eval, y_eval, layer="h2", epochs=20, batch_size=256, lr=1e-2, seed=0):

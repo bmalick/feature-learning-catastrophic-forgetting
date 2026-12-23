@@ -1,9 +1,10 @@
-import jax
+import json
+import numpy as np
 import jax.numpy as jnp
-import matplotlib.pyplot as plt
+from pathlib import Path
 from argparse import ArgumentParser
 
-from cl import load_mnist_data, permuted_mnist, run_permuted_data, extract_features, fit_and_eval_linear_probe, compute_acc
+from cl import compute_acc, fit_and_eval_linear_probe, load_run_manifest, permuted_mnist, run_permuted_data, save_run_manifest
 
 parser = ArgumentParser()
 parser.add_argument('--num-tasks', '-n', type=int, default=5)
@@ -13,71 +14,56 @@ parser.add_argument('--lr', type=float, default=1e-3)
 parser.add_argument('--beta1', type=float, default=0.9)
 parser.add_argument('--beta2', type=float, default=0.999)
 parser.add_argument('--xi', type=float, default=0.1)
-parser.add_argument('--cvals', '-', type=float, nargs='+', default=[0.1])
+parser.add_argument('--cvals', type=float, nargs='+', default=[0.0, 0.1])
+parser.add_argument('--seeds', type=int, nargs='+', default=[42, 43, 44])
 parser.add_argument('--reset-optim', action='store_true', default=False)
-parser.add_argument('--hidden_dim', type=float, default=256)
+parser.add_argument('--hidden_dim', type=int, default=256)
+parser.add_argument('--save-dir', type=str, default='runs/permuted')
+args = parser.parse_args()
 
-args = parser.parse_args([])
-num_tasks = args.num_tasks
-epochs_per_task = args.epochs
-batch_size = args.batch_size
-lr = args.lr
-beta1 = args.beta1
-beta2 = args.beta2
-xi = args.xi
-cvals = args.cvals
-reset_optimizer = args.reset_optim
-hidden_dim = args.hidden_dim
+train_data, eval_data = permuted_mnist(args.num_tasks)
 
-fname = f'permuted_mnist_hidden_dim={hidden_dim}_epochs={epochs_per_task}_bs={batch_size}_lr={lr:.5f}_beta_2={beta1:.3f}_beta_2={beta2:.3f}_xi={xi:.3f}_cvals={cvals}'
-
-(X_train, y_train), (X_eval, y_eval) = load_mnist_data()
-train_data, eval_data = permuted_mnist()
-
-results, checkpoints = run_permuted_data(hidden_dim=hidden_dim,
-    cvals=cvals,
-    train_data=train_data, eval_data=eval_data,
-    batch_size=batch_size,
-    lr=lr, epochs_per_task=epochs_per_task,
-    beta1=beta1, beta2=beta2, xi=xi,
-    reset_optimizer=reset_optimizer
-)
-
-sorted_cvals = sorted(list(results.keys()))
-n_tasks = len(train_data)
-t = jnp.arange(n_tasks) + 1
-
-fig, ax = plt.subplots(figsize=(4, 3))
-for cval in sorted_cvals:
-    res = []
-    for i in range(len(results[cval])):
-        res.append(results[cval][i][:i+1].mean())
-    ax.plot(range(1,n_tasks+1), res, 'o-', label=f'c={cval}')
-ax.set_xlabel('Number of tasks')
-ax.set_ylabel('Fraction correct')
-ax.axhline(results[sorted_cvals[-1]][0][0], ls='--', c='k')
-ax.grid()
-ax.legend()
-fig.show()
-fig.tight_layout()
-for ext in ['png', 'pdf']:
-    fig.savefig(f'{fname}.{ext}', bbox_inches='tight')
-plt.close()
-
+run_permuted_data(hidden_dim=args.hidden_dim, cvals=args.cvals, train_data=train_data, eval_data=eval_data,
+    epochs_per_task=args.epochs, batch_size=args.batch_size, lr=args.lr, beta1=args.beta1, beta2=args.beta2,
+    xi=args.xi, reset_optimizer=args.reset_optim, seeds=tuple(args.seeds), save_dir=args.save_dir)
 
 k = 0
-x_probe_train_k, y_probe_train_k = train_data[k]
-x_eval_k, y_eval_k = eval_data[k]
+x_tr, y_tr = train_data[k]
+x_ev, y_ev = eval_data[k]
+task_indices = list(range(k, args.num_tasks))
 
-params_after_task_k = checkpoints[cval][k]
-params_final = checkpoints[cval][-1]
+for cval in args.cvals:
+    fname = (
+        f"permuted_mnist_hidden_dim={args.hidden_dim}_epochs={args.epochs}"
+        f"_bs={args.batch_size}_lr={args.lr:.5f}_beta_1={args.beta1:.3f}_beta_2={args.beta2:.3f}"
+        f"_xi={args.xi:.3f}_cval={cval}"
+    )
+    run_dir = Path(args.save_dir) / fname
+    meta = load_run_manifest(run_dir)
+    seed0 = meta["seeds"][0]
 
-existing_acc = float(compute_acc(params_final, x_eval_k, y_eval_k))
+    def load_ckpt(t_idx):
+        p = run_dir / f"checkpoints/cval={cval}_seed={seed0}_task={t_idx}.npz"
+        if not p.exists():
+            p = run_dir / f"checkpoints/cval={int(cval)}_seed={seed0}_task={t_idx}.npz"
+        with np.load(p) as d:
+            return {key: jnp.asarray(d[key]) for key in d.files}
 
-current_feat_probe_acc = fit_and_eval_linear_probe(
-    params_final, x_probe_train_k, y_probe_train_k, x_eval_k, y_eval_k, layer="h2"
-)
+    ckpt_k = load_ckpt(k)
+    existing_accs = [float(compute_acc(load_ckpt(t_idx), x_ev, y_ev)) for t_idx in task_indices]
 
-saved_feat_probe_acc = fit_and_eval_linear_probe(
-    params_after_task_k, x_probe_train_k, y_probe_train_k, x_eval_k, y_eval_k, layer="h2"
-)
+    layers_payload = {}
+    for layer in ("h1", "h2"):
+        saved_ref = float(fit_and_eval_linear_probe(ckpt_k, x_tr, y_tr, x_ev, y_ev, layer=layer))
+        current_probe = [float(fit_and_eval_linear_probe(load_ckpt(t_idx), x_tr, y_tr, x_ev, y_ev, layer=layer))
+            for t_idx in task_indices]
+        layers_payload[layer] = {"saved_ref": saved_ref, "current_probe": current_probe}
+
+    probe_payload = {"probe_task": k, "seed": seed0, "task_indices": task_indices,
+        "existing_accs": existing_accs, "layers": layers_payload}
+
+    with (run_dir / "probes.json").open("w", encoding="utf-8") as f:
+        json.dump(probe_payload, f, indent=2)
+
+    meta["probes_file"] = "probes.json"
+    save_run_manifest(run_dir, meta)
